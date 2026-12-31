@@ -15,6 +15,17 @@ struct CliOptions {
     bool verbose = false;
     bool help_requested = false;
     bool version_requested = false;
+
+    // Inference options (run / chat)
+    std::optional<std::string> prompt;
+    std::optional<std::int32_t> gpu_layers;
+    std::optional<std::uint32_t> context_length;
+    std::optional<std::uint32_t> batch_size;
+    std::optional<std::uint32_t> threads;
+    std::optional<std::uint32_t> max_tokens;
+    std::optional<float> temperature;
+    bool cpu_only = false;
+
     std::string command;
     std::string subcommand;
     std::vector<std::string> args;

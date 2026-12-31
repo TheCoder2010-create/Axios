@@ -62,6 +62,7 @@ else()
     set(GGML_CUDA OFF CACHE BOOL "" FORCE)
 endif()
 
+set(GGML_CCACHE OFF CACHE BOOL "" FORCE)
 set(LLAMA_BUILD_COMMON OFF CACHE BOOL "" FORCE)
 set(LLAMA_BUILD_TESTS OFF CACHE BOOL "" FORCE)
 set(LLAMA_BUILD_EXAMPLES OFF CACHE BOOL "" FORCE)
@@ -181,6 +182,7 @@ if(AXIOS_BUILD_TESTS)
         tests/unit/test_runtime.cpp
         tests/unit/test_cli.cpp
         tests/unit/test_hardware.cpp
+        tests/unit/test_inference.cpp
     )
 
     target_link_libraries(axios_unit_tests

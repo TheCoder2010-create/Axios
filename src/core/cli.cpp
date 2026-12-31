@@ -4,6 +4,12 @@
 #include "axios/core/runtime.hpp"
 #include "axios/core/version.hpp"
 #include "axios/hardware/hardware_monitor.hpp"
+#include "axios/inference/inference_backend.hpp"
+
+#include <atomic>
+#include <filesystem>
+#include <iostream>
+#include <sstream>
 
 #include <filesystem>
 #include <iostream>
@@ -153,6 +159,137 @@ int handle_status(const AxiosConfig& cfg) {
     return 0;
 }
 
+inference::ModelLoadParams build_load_params(const CliOptions& opts, const AxiosConfig& cfg,
+                                             const std::string& model_path) {
+    inference::ModelLoadParams lp;
+    lp.model_path = model_path;
+    lp.context_length = opts.context_length.value_or(cfg.inference.default_context_length);
+    lp.batch_size = opts.batch_size.value_or(cfg.inference.default_batch_size);
+    lp.threads = opts.threads.value_or(cfg.inference.default_threads);
+    lp.prefer_gpu = opts.cpu_only ? false : cfg.inference.prefer_gpu;
+    if (opts.cpu_only) {
+        lp.n_gpu_layers = 0;
+    } else if (opts.gpu_layers.has_value()) {
+        lp.n_gpu_layers = *opts.gpu_layers;
+    } else {
+        lp.n_gpu_layers = -1;
+    }
+    return lp;
+}
+
+int handle_run(const CliOptions& opts, const AxiosConfig& cfg) {
+    if (opts.subcommand.empty()) {
+        print_error(Error::make(ErrorCode::InvalidArgument,
+                                "Missing GGUF model path",
+                                "Usage: axios run <model.gguf> --prompt \"...\""));
+        return 1;
+    }
+
+    auto backend = inference::create_llama_backend();
+    if (auto s = backend->initialize(); !s) {
+        print_error(s.error());
+        return 1;
+    }
+
+    const auto lp = build_load_params(opts, cfg, opts.subcommand);
+    if (auto s = backend->load_model(lp); !s) {
+        print_error(s.error());
+        return 1;
+    }
+
+    const std::string prompt = opts.prompt.value_or("Hello! Briefly introduce yourself.");
+    inference::GenerationParams gp;
+    gp.prompt = prompt;
+    gp.max_tokens = opts.max_tokens.value_or(256);
+    gp.temperature = opts.temperature.value_or(0.7f);
+    gp.on_token = [](const std::string& piece) {
+        std::cout << piece << std::flush;
+        return true;
+    };
+
+    std::atomic<bool> cancel{false};
+    auto gen_res = backend->generate(gp, cancel);
+    std::cout << '\n';
+
+    if (!gen_res) {
+        print_error(gen_res.error());
+        return 1;
+    }
+
+    const auto& r = gen_res.value();
+    std::cout << "\n[stats] backend=" << backend->name()
+              << " | gpu_layers=" << backend->active_gpu_layers()
+              << " | prompt_tokens=" << r.prompt_tokens
+              << " | generated=" << r.generated_tokens
+              << " | speed=" << r.tokens_per_second << " tok/s"
+              << " | stop=" << r.stop_reason << '\n';
+
+    (void)backend->unload_model();
+    backend->shutdown();
+    return 0;
+}
+
+int handle_chat(const CliOptions& opts, const AxiosConfig& cfg) {
+    if (opts.subcommand.empty()) {
+        print_error(Error::make(ErrorCode::InvalidArgument,
+                                "Missing GGUF model path",
+                                "Usage: axios chat <model.gguf>"));
+        return 1;
+    }
+
+    auto backend = inference::create_llama_backend();
+    if (auto s = backend->initialize(); !s) {
+        print_error(s.error());
+        return 1;
+    }
+
+    const auto lp = build_load_params(opts, cfg, opts.subcommand);
+    if (auto s = backend->load_model(lp); !s) {
+        print_error(s.error());
+        return 1;
+    }
+
+    std::cout << "AXIOS Chat (" << backend->name() << ", gpu_layers=" << backend->active_gpu_layers()
+              << "). Type '/exit' to quit.\n";
+
+    std::string line;
+    while (true) {
+        std::cout << "\n> " << std::flush;
+        if (!std::getline(std::cin, line)) {
+            break;
+        }
+        if (line == "/exit" || line == "/quit") {
+            break;
+        }
+        if (line.empty()) {
+            continue;
+        }
+
+        inference::GenerationParams gp;
+        gp.prompt = line;
+        gp.max_tokens = opts.max_tokens.value_or(256);
+        gp.temperature = opts.temperature.value_or(0.7f);
+        gp.on_token = [](const std::string& piece) {
+            std::cout << piece << std::flush;
+            return true;
+        };
+
+        std::atomic<bool> cancel{false};
+        auto res = backend->generate(gp, cancel);
+        std::cout << '\n';
+        if (!res) {
+            print_error(res.error());
+        } else {
+            std::cout << "[" << res.value().generated_tokens << " tokens, "
+                      << res.value().tokens_per_second << " tok/s]\n";
+        }
+    }
+
+    (void)backend->unload_model();
+    backend->shutdown();
+    return 0;
+}
+
 }  // namespace
 
 Result<CliOptions> CliParser::parse(int argc, const char* const* argv) {
@@ -172,6 +309,83 @@ Result<CliOptions> CliParser::parse(int argc, const char* const* argv) {
         }
         if (arg == "--verbose") {
             opts.verbose = true;
+            continue;
+        }
+        if (arg == "--cpu-only") {
+            opts.cpu_only = true;
+            continue;
+        }
+        if (arg == "--prompt" || arg == "-p") {
+            if (i + 1 >= argc || !argv[i + 1]) {
+                return Error::make(ErrorCode::InvalidArgument, "Missing value for " + arg);
+            }
+            opts.prompt = argv[++i];
+            continue;
+        }
+        if (arg == "--gpu-layers" || arg == "-ngl") {
+            if (i + 1 >= argc || !argv[i + 1]) {
+                return Error::make(ErrorCode::InvalidArgument, "Missing value for " + arg);
+            }
+            try {
+                opts.gpu_layers = std::stoi(argv[++i]);
+            } catch (...) {
+                return Error::make(ErrorCode::InvalidArgument, "Invalid integer for " + arg);
+            }
+            continue;
+        }
+        if (arg == "--ctx") {
+            if (i + 1 >= argc || !argv[i + 1]) {
+                return Error::make(ErrorCode::InvalidArgument, "Missing value for --ctx");
+            }
+            try {
+                opts.context_length = static_cast<std::uint32_t>(std::stoul(argv[++i]));
+            } catch (...) {
+                return Error::make(ErrorCode::InvalidArgument, "Invalid integer for --ctx");
+            }
+            continue;
+        }
+        if (arg == "--batch") {
+            if (i + 1 >= argc || !argv[i + 1]) {
+                return Error::make(ErrorCode::InvalidArgument, "Missing value for --batch");
+            }
+            try {
+                opts.batch_size = static_cast<std::uint32_t>(std::stoul(argv[++i]));
+            } catch (...) {
+                return Error::make(ErrorCode::InvalidArgument, "Invalid integer for --batch");
+            }
+            continue;
+        }
+        if (arg == "--threads") {
+            if (i + 1 >= argc || !argv[i + 1]) {
+                return Error::make(ErrorCode::InvalidArgument, "Missing value for --threads");
+            }
+            try {
+                opts.threads = static_cast<std::uint32_t>(std::stoul(argv[++i]));
+            } catch (...) {
+                return Error::make(ErrorCode::InvalidArgument, "Invalid integer for --threads");
+            }
+            continue;
+        }
+        if (arg == "--max-tokens") {
+            if (i + 1 >= argc || !argv[i + 1]) {
+                return Error::make(ErrorCode::InvalidArgument, "Missing value for --max-tokens");
+            }
+            try {
+                opts.max_tokens = static_cast<std::uint32_t>(std::stoul(argv[++i]));
+            } catch (...) {
+                return Error::make(ErrorCode::InvalidArgument, "Invalid integer for --max-tokens");
+            }
+            continue;
+        }
+        if (arg == "--temp") {
+            if (i + 1 >= argc || !argv[i + 1]) {
+                return Error::make(ErrorCode::InvalidArgument, "Missing value for --temp");
+            }
+            try {
+                opts.temperature = std::stof(argv[++i]);
+            } catch (...) {
+                return Error::make(ErrorCode::InvalidArgument, "Invalid float for --temp");
+            }
             continue;
         }
         if (arg == "--config" || arg == "-c") {
@@ -229,20 +443,26 @@ std::string CliParser::help_text() {
         << "      --verbose          Mirror logs to stderr\n"
         << "  -v, --version          Print version information\n"
         << "  -h, --help             Show this help message\n\n"
-        << "Commands (Phase 1-2):\n"
+        << "Commands (Phase 1-3):\n"
         << "  init                     Initialize AXIOS config and workspace directories\n"
         << "  config [show|validate]   Show or validate active configuration\n"
         << "  version                  Show version and build information\n"
         << "  doctor                   Run runtime and configuration diagnostics\n"
         << "  hardware [gpu|memory]    Report real CPU, RAM, disk, and GPU hardware info\n"
         << "  status                   Show runtime and hardware status summary\n"
+        << "  run <model.gguf>         Load a GGUF model and run single-prompt inference\n"
+        << "  chat <model.gguf>        Start an interactive terminal chat session\n"
         << "  help                     Show this help message\n\n"
+        << "Inference Options (run / chat):\n"
+        << "  -p, --prompt <text>      Prompt text for 'run'\n"
+        << "  -ngl, --gpu-layers <N>   Number of layers to offload to GPU (-1 = all)\n"
+        << "  --ctx <N>                Context length\n"
+        << "  --max-tokens <N>         Maximum tokens to generate\n"
+        << "  --cpu-only               Force CPU execution (0 GPU layers)\n\n"
         << "Examples:\n"
         << "  axios version\n"
-        << "  axios init\n"
         << "  axios hardware\n"
-        << "  axios hardware gpu\n"
-        << "  axios doctor --verbose\n";
+        << "  axios run models/model.gguf --prompt \"Explain RAII in C++\" --ctx 2048\n";
     return oss.str();
 }
 
@@ -298,9 +518,15 @@ int CliApp::run(int argc, const char* const* argv) {
     if (opts.command == "status") {
         return handle_status(runtime.config());
     }
+    if (opts.command == "run") {
+        return handle_run(opts, runtime.config());
+    }
+    if (opts.command == "chat") {
+        return handle_chat(opts, runtime.config());
+    }
 
     if (opts.command == "models" ||
-        opts.command == "run" || opts.command == "chat" || opts.command == "sessions" ||
+        opts.command == "sessions" ||
         opts.command == "memory" || opts.command == "scheduler" || opts.command == "monitor" ||
         opts.command == "benchmark" || opts.command == "logs") {
         print_error(Error::make(ErrorCode::NotImplemented,

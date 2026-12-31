@@ -253,8 +253,8 @@ target_include_directories(axios_terminal
 target_link_libraries(axios_terminal
     PUBLIC
         axios_core
-    PRIVATE
         ftxui::screen
+    PRIVATE
         ftxui::dom
         ftxui::component
 )

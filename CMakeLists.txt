@@ -48,7 +48,16 @@ FetchContent_Declare(
     GIT_TAG        15d0ff10ebc7e7225eced1de84bb52137000899b
     GIT_SHALLOW    TRUE
 )
-FetchContent_MakeAvailable(nlohmann_json spdlog sqlite3_amalgamation)
+FetchContent_Declare(
+    ftxui
+    GIT_REPOSITORY https://github.com/ArthurSonzogni/FTXUI.git
+    GIT_TAG        v5.0.0
+    GIT_SHALLOW    TRUE
+)
+set(FTXUI_BUILD_DOCS OFF CACHE BOOL "" FORCE)
+set(FTXUI_BUILD_EXAMPLES OFF CACHE BOOL "" FORCE)
+set(FTXUI_BUILD_TESTS OFF CACHE BOOL "" FORCE)
+FetchContent_MakeAvailable(nlohmann_json spdlog sqlite3_amalgamation ftxui)
 
 # Optional CUDA detection for llama.cpp GPU acceleration
 set(AXIOS_CUDA_ACTIVE OFF)
@@ -231,6 +240,30 @@ target_link_libraries(axios_storage
         SQLite3
 )
 
+# Terminal UI dashboard library
+add_library(axios_terminal STATIC
+    src/terminal/dashboard.cpp
+)
+
+target_include_directories(axios_terminal
+    PUBLIC
+        $<BUILD_INTERFACE:${CMAKE_CURRENT_SOURCE_DIR}/include>
+)
+
+target_link_libraries(axios_terminal
+    PUBLIC
+        axios_core
+        axios_hardware
+        axios_memory
+        axios_models
+        axios_scheduler
+        axios_storage
+    PRIVATE
+        ftxui::screen
+        ftxui::dom
+        ftxui::component
+)
+
 # Main executable
 add_executable(axios
     src/main.cpp
@@ -244,6 +277,7 @@ target_link_libraries(axios
         axios_models
         axios_scheduler
         axios_storage
+        axios_terminal
 )
 
 # Tests
@@ -270,6 +304,7 @@ if(AXIOS_BUILD_TESTS)
         tests/unit/test_models.cpp
         tests/unit/test_scheduler.cpp
         tests/unit/test_storage.cpp
+        tests/unit/test_terminal.cpp
     )
 
     target_link_libraries(axios_unit_tests
@@ -280,6 +315,7 @@ if(AXIOS_BUILD_TESTS)
             axios_models
             axios_scheduler
             axios_storage
+            axios_terminal
             GTest::gtest_main
     )
 

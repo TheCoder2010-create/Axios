@@ -9,6 +9,7 @@
 #include "axios/models/model_manager.hpp"
 #include "axios/scheduler/scheduler.hpp"
 #include "axios/storage/memory_store.hpp"
+#include "axios/terminal/dashboard.hpp"
 
 #include <atomic>
 #include <filesystem>
@@ -860,9 +861,12 @@ int CliApp::run(int argc, const char* const* argv) {
     if (opts.command == "scheduler") {
         return handle_scheduler(opts, runtime.config());
     }
+    if (opts.command == "monitor") {
+        terminal::Dashboard dash(runtime.config());
+        return dash.run();
+    }
 
     if (opts.command == "sessions" ||
-        opts.command == "memory" || opts.command == "scheduler" || opts.command == "monitor" ||
         opts.command == "benchmark" || opts.command == "logs") {
         print_error(Error::make(ErrorCode::NotImplemented,
                                 "Command '" + opts.command + "' is scheduled for a later phase",

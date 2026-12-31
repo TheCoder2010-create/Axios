@@ -1,0 +1,35 @@
+# Build artifacts
+build/
+out/
+cmake-build-*/
+.vs/
+*.user
+*.sln
+*.vcxproj*
+
+# Compiled binaries & libraries
+*.exe
+*.dll
+*.so
+*.dylib
+*.lib
+*.a
+*.pdb
+*.ilk
+
+# Logs & runtime state
+logs/
+data/
+*.log
+*.db
+*.db-shm
+*.db-wal
+
+# Models (never commit large GGUF weights)
+models/
+*.gguf
+*.bin
+
+# IDE
+.vscode/.ropeproject
+.idea/

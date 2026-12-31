@@ -1,0 +1,114 @@
+cmake_minimum_required(VERSION 3.24)
+
+project(
+    axios
+    VERSION 0.1.0
+    DESCRIPTION "AXIOS — Intelligent Local AI Runtime & Infrastructure"
+    LANGUAGES CXX
+)
+
+set(CMAKE_CXX_STANDARD 20)
+set(CMAKE_CXX_STANDARD_REQUIRED ON)
+set(CMAKE_CXX_EXTENSIONS OFF)
+set(CMAKE_EXPORT_COMPILE_COMMANDS ON)
+
+option(AXIOS_BUILD_TESTS "Build AXIOS unit and integration tests" ON)
+option(AXIOS_ENABLE_CUDA "Enable NVIDIA CUDA / NVML support" OFF)
+
+#Compiler warning flags
+add_library(axios_compiler_flags INTERFACE)
+if(MSVC)
+    target_compile_options(axios_compiler_flags INTERFACE /W4 /utf-8 /EHsc)
+    target_compile_definitions(axios_compiler_flags INTERFACE NOMINMAX WIN32_LEAN_AND_MEAN _CRT_SECURE_NO_WARNINGS)
+else()
+    target_compile_options(axios_compiler_flags INTERFACE -Wall -Wextra -Wpedantic)
+endif()
+
+# Pinned third-party dependencies via FetchContent
+include(FetchContent)
+
+FetchContent_Declare(
+    nlohmann_json
+    GIT_REPOSITORY https://github.com/nlohmann/json.git
+    GIT_TAG        v3.11.3
+    GIT_SHALLOW    TRUE
+)
+
+FetchContent_Declare(
+    spdlog
+    GIT_REPOSITORY https://github.com/gabime/spdlog.git
+    GIT_TAG        v1.15.0
+    GIT_SHALLOW    TRUE
+)
+
+FetchContent_MakeAvailable(nlohmann_json spdlog)
+
+# Core library
+add_library(axios_core STATIC
+    src/core/version.cpp
+    src/core/error.cpp
+    src/core/logging.cpp
+    src/core/config.cpp
+    src/core/runtime.cpp
+    src/core/cli.cpp
+)
+
+target_include_directories(axios_core
+    PUBLIC
+        $<BUILD_INTERFACE:${CMAKE_CURRENT_SOURCE_DIR}/include>
+        $<BUILD_INTERFACE:${CMAKE_CURRENT_BINARY_DIR}/generated/include>
+)
+
+target_link_libraries(axios_core
+    PUBLIC
+        axios_compiler_flags
+        nlohmann_json::nlohmann_json
+        spdlog::spdlog
+)
+
+# Generate version header
+configure_file(
+    ${CMAKE_CURRENT_SOURCE_DIR}/include/axios/core/version_generated.hpp.in
+    ${CMAKE_CURRENT_BINARY_DIR}/generated/include/axios/core/version_generated.hpp
+    @ONLY
+)
+
+# Main executable
+add_executable(axios
+    src/main.cpp
+)
+
+target_link_libraries(axios
+    PRIVATE
+        axios_core
+)
+
+# Tests
+if(AXIOS_BUILD_TESTS)
+    enable_testing()
+    FetchContent_Declare(
+        googletest
+        GIT_REPOSITORY https://github.com/google/googletest.git
+        GIT_TAG        v1.15.2
+        GIT_SHALLOW    TRUE
+    )
+    set(gtest_force_shared_crt ON CACHE BOOL "" FORCE)
+    FetchContent_MakeAvailable(googletest)
+
+    add_executable(axios_unit_tests
+        tests/unit/test_error.cpp
+        tests/unit/test_config.cpp
+        tests/unit/test_logging.cpp
+        tests/unit/test_runtime.cpp
+        tests/unit/test_cli.cpp
+    )
+
+    target_link_libraries(axios_unit_tests
+        PRIVATE
+            axios_core
+            GTest::gtest_main
+    )
+
+    include(GoogleTest)
+    gtest_discover_tests(axios_unit_tests)
+endif()

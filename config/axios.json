@@ -1,0 +1,24 @@
+{
+  "runtime": {
+    "log_level": "info",
+    "log_dir": "logs",
+    "data_dir": "data",
+    "models_dir": "models"
+  },
+  "memory": {
+    "max_vram_mb": 5120,
+    "vram_reserve_mb": 512,
+    "max_ram_mb": 8192,
+    "ram_reserve_mb": 2048
+  },
+  "inference": {
+    "default_context_length": 4096,
+    "default_batch_size": 512,
+    "default_threads": 6,
+    "prefer_gpu": true
+  },
+  "storage": {
+    "database_path": "data/axios.db",
+    "enable_vector_search": true
+  }
+}

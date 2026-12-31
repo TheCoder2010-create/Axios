@@ -12,7 +12,9 @@
 #include "axios/terminal/dashboard.hpp"
 
 #include <atomic>
+#include <chrono>
 #include <filesystem>
+#include <fstream>
 #include <iostream>
 #include <sstream>
 
@@ -865,13 +867,89 @@ int CliApp::run(int argc, const char* const* argv) {
         terminal::Dashboard dash(runtime.config());
         return dash.run();
     }
+    if (opts.command == "logs") {
+        const auto log_path = Logging::log_file_path();
+        std::ifstream f(log_path);
+        if (!f.is_open()) {
+            print_error(Error::make(ErrorCode::NotFound, "Log file not found: " + log_path.string()));
+            return 1;
+        }
+        std::vector<std::string> lines;
+        std::string line;
+        while (std::getline(f, line)) {
+            lines.push_back(line);
+        }
+        const std::size_t start = lines.size() > 40 ? lines.size() - 40 : 0;
+        for (std::size_t i = start; i < lines.size(); ++i) {
+            std::cout << lines[i] << '\n';
+        }
+        return 0;
+    }
+    if (opts.command == "sessions") {
+        std::cout << "No background daemon sessions active (CLI runs in foreground single-session mode).\n";
+        return 0;
+    }
+    if (opts.command == "benchmark") {
+        if (opts.subcommand.empty()) {
+            hardware::HardwareMonitor hw;
+            auto snap = hw.snapshot(runtime.config().runtime.data_dir);
+            if (!snap) {
+                print_error(snap.error());
+                return 1;
+            }
+            const auto t0 = std::chrono::steady_clock::now();
+            storage::MemoryStore store(runtime.config().storage.database_path);
+            (void)store.initialize();
+            const auto t1 = std::chrono::steady_clock::now();
+            const double db_ms = std::chrono::duration<double, std::milli>(t1 - t0).count();
+            std::cout << "AXIOS System Benchmark\n"
+                      << "======================\n"
+                      << "Hardware:   " << snap.value().cpu.model_name << "\n"
+                      << "GPU:        "
+                      << (snap.value().gpu.available && !snap.value().gpu.devices.empty()
+                              ? snap.value().gpu.devices[0].name
+                              : "Unavailable")
+                      << "\n"
+                      << "SQLite Init:" << " " << db_ms << " ms\n"
+                      << "Tip: Pass a GGUF path to benchmark real inference: axios benchmark <model.gguf>\n";
+            return 0;
+        }
+        auto backend = inference::create_llama_backend();
+        if (auto s = backend->initialize(); !s) {
+            print_error(s.error());
+            return 1;
+        }
+        const auto lp = build_load_params(opts, runtime.config(), opts.subcommand);
+        const auto t_load0 = std::chrono::steady_clock::now();
+        if (auto s = backend->load_model(lp); !s) {
+            print_error(s.error());
+            return 1;
+        }
+        const auto t_load1 = std::chrono::steady_clock::now();
+        const double load_ms = std::chrono::duration<double, std::milli>(t_load1 - t_load0).count();
 
-    if (opts.command == "sessions" ||
-        opts.command == "benchmark" || opts.command == "logs") {
-        print_error(Error::make(ErrorCode::NotImplemented,
-                                "Command '" + opts.command + "' is scheduled for a later phase",
-                                "Run 'axios --help' to see available commands"));
-        return 2;
+        inference::GenerationParams gp;
+        gp.prompt = opts.prompt.value_or("Summarize the principles of efficient C++ memory management.");
+        gp.max_tokens = opts.max_tokens.value_or(64);
+        gp.temperature = 0.0f;
+        std::atomic<bool> cancel{false};
+        auto res = backend->generate(gp, cancel);
+        if (!res) {
+            print_error(res.error());
+            return 1;
+        }
+        const auto& r = res.value();
+        std::cout << "AXIOS Inference Benchmark\n"
+                  << "=========================\n"
+                  << "Backend:        " << backend->name() << "\n"
+                  << "GPU Layers:     " << backend->active_gpu_layers() << "\n"
+                  << "Model Load:     " << load_ms << " ms\n"
+                  << "Prompt Eval:    " << r.prompt_eval_time_ms << " ms (" << r.prompt_tokens << " tokens)\n"
+                  << "Generation:     " << r.generation_time_ms << " ms (" << r.generated_tokens << " tokens)\n"
+                  << "Throughput:     " << r.tokens_per_second << " tok/s\n";
+        (void)backend->unload_model();
+        backend->shutdown();
+        return 0;
     }
 
     print_error(Error::make(ErrorCode::InvalidArgument,

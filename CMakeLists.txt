@@ -7,7 +7,7 @@ project(
     LANGUAGES CXX
 )
 
-set(CMAKE_CXX_STANDARD 20)
+set(CMAKE_CXX_STANDARD 17)
 set(CMAKE_CXX_STANDARD_REQUIRED ON)
 set(CMAKE_CXX_EXTENSIONS OFF)
 set(CMAKE_EXPORT_COMPILE_COMMANDS ON)
@@ -15,8 +15,9 @@ set(CMAKE_EXPORT_COMPILE_COMMANDS ON)
 option(AXIOS_BUILD_TESTS "Build AXIOS unit and integration tests" ON)
 option(AXIOS_ENABLE_CUDA "Enable NVIDIA CUDA / NVML support" ON)
 
-#Compiler warning flags
+# Compiler warning flags & C++20 for AXIOS targets
 add_library(axios_compiler_flags INTERFACE)
+target_compile_features(axios_compiler_flags INTERFACE cxx_std_20)
 if(MSVC)
     target_compile_options(axios_compiler_flags INTERFACE /W4 /utf-8 /EHsc)
     target_compile_definitions(axios_compiler_flags INTERFACE NOMINMAX WIN32_LEAN_AND_MEAN _CRT_SECURE_NO_WARNINGS)

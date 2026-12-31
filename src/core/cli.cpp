@@ -3,6 +3,7 @@
 #include "axios/core/logging.hpp"
 #include "axios/core/runtime.hpp"
 #include "axios/core/version.hpp"
+#include "axios/hardware/hardware_monitor.hpp"
 
 #include <filesystem>
 #include <iostream>
@@ -79,6 +80,9 @@ int handle_config(const CliOptions& opts, const AxiosConfig& cfg) {
 
 int handle_doctor(const CliOptions& opts, const AxiosConfig& cfg) {
     const auto ver = get_version_info();
+    hardware::HardwareMonitor hw;
+    const auto snap = hw.snapshot(cfg.runtime.data_dir);
+
     std::cout << "AXIOS Doctor\n"
               << "============\n"
               << "Runtime:      " << ver.format() << '\n'
@@ -91,6 +95,61 @@ int handle_doctor(const CliOptions& opts, const AxiosConfig& cfg) {
               << "Directories:  logs=" << cfg.runtime.log_dir
               << ", data=" << cfg.runtime.data_dir
               << ", models=" << cfg.runtime.models_dir << '\n';
+    if (snap) {
+        std::cout << "CPU:          " << snap.value().cpu.model_name
+                  << " (" << snap.value().cpu.logical_cores << " cores)\n"
+                  << "GPU (NVML):   "
+                  << (snap.value().gpu.available
+                          ? (snap.value().gpu.devices.empty() ? "available" : snap.value().gpu.devices[0].name)
+                          : "unavailable (" + snap.value().gpu.unavailable_reason + ")")
+                  << '\n';
+    }
+    return 0;
+}
+
+int handle_hardware(const CliOptions& opts, const AxiosConfig& cfg) {
+    hardware::HardwareMonitor hw;
+    if (opts.subcommand.empty()) {
+        auto snap = hw.snapshot(cfg.runtime.data_dir);
+        if (!snap) {
+            print_error(snap.error());
+            return 1;
+        }
+        std::cout << hardware::HardwareMonitor::format_summary(snap.value());
+        return 0;
+    }
+    if (opts.subcommand == "gpu") {
+        auto gpu = hw.query_gpu();
+        std::cout << hardware::HardwareMonitor::format_gpu(gpu);
+        return 0;
+    }
+    if (opts.subcommand == "memory") {
+        auto snap = hw.snapshot(cfg.runtime.data_dir);
+        if (!snap) {
+            print_error(snap.error());
+            return 1;
+        }
+        std::cout << hardware::HardwareMonitor::format_memory(snap.value());
+        return 0;
+    }
+
+    print_error(Error::make(ErrorCode::InvalidArgument,
+                            "Unknown hardware subcommand: '" + opts.subcommand + "'",
+                            "Use 'axios hardware [gpu|memory]'"));
+    return 1;
+}
+
+int handle_status(const AxiosConfig& cfg) {
+    const auto ver = get_version_info();
+    hardware::HardwareMonitor hw;
+    auto snap = hw.snapshot(cfg.runtime.data_dir);
+    if (!snap) {
+        print_error(snap.error());
+        return 1;
+    }
+
+    std::cout << ver.format() << "\n\n"
+              << hardware::HardwareMonitor::format_summary(snap.value());
     return 0;
 }
 
@@ -170,16 +229,19 @@ std::string CliParser::help_text() {
         << "      --verbose          Mirror logs to stderr\n"
         << "  -v, --version          Print version information\n"
         << "  -h, --help             Show this help message\n\n"
-        << "Commands (Phase 1 Foundation):\n"
-        << "  init                   Initialize AXIOS config and workspace directories\n"
-        << "  config [show|validate] Show or validate active configuration\n"
-        << "  version                Show version and build information\n"
-        << "  doctor                 Run runtime and configuration diagnostics\n"
-        << "  help                   Show this help message\n\n"
+        << "Commands (Phase 1-2):\n"
+        << "  init                     Initialize AXIOS config and workspace directories\n"
+        << "  config [show|validate]   Show or validate active configuration\n"
+        << "  version                  Show version and build information\n"
+        << "  doctor                   Run runtime and configuration diagnostics\n"
+        << "  hardware [gpu|memory]    Report real CPU, RAM, disk, and GPU hardware info\n"
+        << "  status                   Show runtime and hardware status summary\n"
+        << "  help                     Show this help message\n\n"
         << "Examples:\n"
         << "  axios version\n"
         << "  axios init\n"
-        << "  axios --config config/axios.json config validate\n"
+        << "  axios hardware\n"
+        << "  axios hardware gpu\n"
         << "  axios doctor --verbose\n";
     return oss.str();
 }
@@ -230,8 +292,14 @@ int CliApp::run(int argc, const char* const* argv) {
     if (opts.command == "doctor") {
         return handle_doctor(opts, runtime.config());
     }
+    if (opts.command == "hardware") {
+        return handle_hardware(opts, runtime.config());
+    }
+    if (opts.command == "status") {
+        return handle_status(runtime.config());
+    }
 
-    if (opts.command == "hardware" || opts.command == "status" || opts.command == "models" ||
+    if (opts.command == "models" ||
         opts.command == "run" || opts.command == "chat" || opts.command == "sessions" ||
         opts.command == "memory" || opts.command == "scheduler" || opts.command == "monitor" ||
         opts.command == "benchmark" || opts.command == "logs") {

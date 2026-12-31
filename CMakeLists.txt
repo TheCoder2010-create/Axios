@@ -43,6 +43,25 @@ FetchContent_Declare(
 
 FetchContent_MakeAvailable(nlohmann_json spdlog)
 
+# Hardware monitoring library
+add_library(axios_hardware STATIC
+    src/hardware/system_monitor.cpp
+    src/hardware/nvidia_monitor.cpp
+    src/hardware/hardware_monitor.cpp
+)
+
+target_include_directories(axios_hardware
+    PUBLIC
+        $<BUILD_INTERFACE:${CMAKE_CURRENT_SOURCE_DIR}/include>
+)
+
+target_link_libraries(axios_hardware
+    PUBLIC
+        axios_compiler_flags
+    PRIVATE
+        $<$<BOOL:${UNIX}>:${CMAKE_DL_LIBS}>
+)
+
 # Core library
 add_library(axios_core STATIC
     src/core/version.cpp
@@ -62,6 +81,7 @@ target_include_directories(axios_core
 target_link_libraries(axios_core
     PUBLIC
         axios_compiler_flags
+        axios_hardware
         nlohmann_json::nlohmann_json
         spdlog::spdlog
 )
@@ -101,6 +121,7 @@ if(AXIOS_BUILD_TESTS)
         tests/unit/test_logging.cpp
         tests/unit/test_runtime.cpp
         tests/unit/test_cli.cpp
+        tests/unit/test_hardware.cpp
     )
 
     target_link_libraries(axios_unit_tests

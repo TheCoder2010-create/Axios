@@ -8,7 +8,8 @@ AXIOS is a modular C++20 local AI runtime and infrastructure designed for consum
 
 - **Phase 0 (Environment Inspection):** Complete ([ENVIRONMENT_REPORT.md](ENVIRONMENT_REPORT.md))
 - **Phase 1 (Foundation):** Complete (CMake C++20 build, error handling, `spdlog` logging, JSON configuration loader, core runtime lifecycle, CLI parser, `axios` executable, and 19 GoogleTest unit tests)
-- **Next:** Phase 2 — Hardware detection (NVIDIA NVML, CPU, and system RAM)
+- **Phase 2 (Hardware Detection):** Complete (Real CPU, RAM, and disk detection on Windows/Linux + dynamic NVIDIA NVML GPU/VRAM/utilization/temperature/power monitoring; `axios hardware`, `axios hardware gpu`, `axios hardware memory`, `axios status`)
+- **Next:** Phase 3 — Inference integration (`llama.cpp` + GGUF + CPU/CUDA)
 
 ## Building (Windows MSVC + Ninja)
 

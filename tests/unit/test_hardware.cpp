@@ -41,6 +41,7 @@ TEST(HardwareMonitorTest, QueriesRealCpuAndMemory) {
     if (snap.value().gpu.available) {
         EXPECT_FALSE(snap.value().gpu.devices.empty());
         EXPECT_GT(snap.value().gpu.devices[0].vram_total_bytes, 0U);
+        EXPECT_FALSE(snap.value().gpu.devices[0].architecture.empty());
     }
 }
 

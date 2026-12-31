@@ -15,7 +15,20 @@ namespace axios::hardware {
 
 namespace {
 
-// Minimal ABI-stable NVML C types for runtime dynamic loading (nvml.dll / libnvidia-ml.so.1).
+std::string classify_nvidia_architecture(int major, int minor) {
+    if (major == 7 && minor == 0) return "Volta";
+    if (major == 7 && minor >= 5) return "Turing (GTX 16xx / RTX 20xx)";
+    if (major == 8 && minor == 0) return "Ampere (A100)";
+    if (major == 8 && minor == 6) return "Ampere (RTX 30xx)";
+    if (major == 8 && minor == 7) return "Ampere (Orin)";
+    if (major == 8 && minor == 9) return "Ada Lovelace (RTX 40xx)";
+    if (major == 9) return "Hopper (H100 / H200)";
+    if (major == 10) return "Blackwell (B100 / B200)";
+    if (major >= 12) return "Blackwell (RTX 50xx)";
+    if (major == 6) return "Pascal (GTX 10xx)";
+    if (major == 5) return "Maxwell";
+    return "NVIDIA SM " + std::to_string(major) + "." + std::to_string(minor);
+}
 // Dynamic loading ensures AXIOS starts cleanly even when NVIDIA drivers are not installed.
 using nvmlReturn_t = int;
 using nvmlDevice_t = struct nvmlDevice_st*;
@@ -43,6 +56,7 @@ using FnNvmlDeviceGetCountV2 = nvmlReturn_t (*)(unsigned int*);
 using FnNvmlDeviceGetHandleByIndexV2 = nvmlReturn_t (*)(unsigned int, nvmlDevice_t*);
 using FnNvmlDeviceGetName = nvmlReturn_t (*)(nvmlDevice_t, char*, unsigned int);
 using FnNvmlDeviceGetUUID = nvmlReturn_t (*)(nvmlDevice_t, char*, unsigned int);
+using FnNvmlDeviceGetCudaComputeCapability = nvmlReturn_t (*)(nvmlDevice_t, int*, int*);
 using FnNvmlDeviceGetMemoryInfo = nvmlReturn_t (*)(nvmlDevice_t, NvmlMemory*);
 using FnNvmlDeviceGetUtilizationRates = nvmlReturn_t (*)(nvmlDevice_t, NvmlUtilization*);
 using FnNvmlDeviceGetTemperature = nvmlReturn_t (*)(nvmlDevice_t, unsigned int, unsigned int*);
@@ -97,6 +111,8 @@ public:
         device_get_handle_v2 = reinterpret_cast<FnNvmlDeviceGetHandleByIndexV2>(resolve("nvmlDeviceGetHandleByIndex_v2"));
         device_get_name = reinterpret_cast<FnNvmlDeviceGetName>(resolve("nvmlDeviceGetName"));
         device_get_uuid = reinterpret_cast<FnNvmlDeviceGetUUID>(resolve("nvmlDeviceGetUUID"));
+        device_get_cc = reinterpret_cast<FnNvmlDeviceGetCudaComputeCapability>(
+            resolve("nvmlDeviceGetCudaComputeCapability"));
         device_get_memory = reinterpret_cast<FnNvmlDeviceGetMemoryInfo>(resolve("nvmlDeviceGetMemoryInfo"));
         device_get_util = reinterpret_cast<FnNvmlDeviceGetUtilizationRates>(resolve("nvmlDeviceGetUtilizationRates"));
         device_get_temp = reinterpret_cast<FnNvmlDeviceGetTemperature>(resolve("nvmlDeviceGetTemperature"));
@@ -148,6 +164,7 @@ public:
     FnNvmlDeviceGetHandleByIndexV2 device_get_handle_v2 = nullptr;
     FnNvmlDeviceGetName device_get_name = nullptr;
     FnNvmlDeviceGetUUID device_get_uuid = nullptr;
+    FnNvmlDeviceGetCudaComputeCapability device_get_cc = nullptr;
     FnNvmlDeviceGetMemoryInfo device_get_memory = nullptr;
     FnNvmlDeviceGetUtilizationRates device_get_util = nullptr;
     FnNvmlDeviceGetTemperature device_get_temp = nullptr;
@@ -225,6 +242,15 @@ public:
                 std::array<char, 96> uuid{};
                 if (nvml_.device_get_uuid(dev, uuid.data(), static_cast<unsigned int>(uuid.size())) == kNvmlSuccess) {
                     info.uuid = uuid.data();
+                }
+            }
+
+            if (nvml_.device_get_cc) {
+                int cc_major = 0, cc_minor = 0;
+                if (nvml_.device_get_cc(dev, &cc_major, &cc_minor) == kNvmlSuccess) {
+                    info.cuda_compute_major = cc_major;
+                    info.cuda_compute_minor = cc_minor;
+                    info.architecture = classify_nvidia_architecture(cc_major, cc_minor);
                 }
             }
 

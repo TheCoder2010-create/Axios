@@ -1,0 +1,1 @@
+group,config_name,repetition,gpu_layers,context_length,success,status_note,load_time_ms,prompt_tokens,prompt_eval_ms,prompt_tok_per_sec,generated_tokens,gen_time_ms,gen_tok_per_sec,peak_vram_mib,peak_ram_mib,cpu_util_pct,gpu_util_pct,gpu_temp_c

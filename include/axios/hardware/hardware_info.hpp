@@ -31,6 +31,9 @@ struct GpuDeviceInfo {
     std::uint32_t index = 0;
     std::string name;
     std::string uuid;
+    std::string architecture;
+    std::optional<int> cuda_compute_major;
+    std::optional<int> cuda_compute_minor;
     std::uint64_t vram_total_bytes = 0;
     std::uint64_t vram_used_bytes = 0;
     std::uint64_t vram_free_bytes = 0;

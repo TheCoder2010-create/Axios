@@ -152,8 +152,15 @@ std::string HardwareMonitor::format_gpu(const GpuSubsystemInfo& gpu) {
     }
 
     for (const auto& dev : gpu.devices) {
-        oss << "GPU [" << dev.index << "]:      " << dev.name << "\n"
-            << "  VRAM Total: " << format_mib(dev.vram_total_bytes)
+        oss << "GPU [" << dev.index << "]:      " << dev.name << "\n";
+        if (!dev.architecture.empty()) {
+            oss << "  Arch / SM:  " << dev.architecture;
+            if (dev.cuda_compute_major.has_value() && dev.cuda_compute_minor.has_value()) {
+                oss << " (sm_" << *dev.cuda_compute_major << *dev.cuda_compute_minor << ")";
+            }
+            oss << "\n";
+        }
+        oss << "  VRAM Total: " << format_mib(dev.vram_total_bytes)
             << " (" << format_gib(dev.vram_total_bytes) << ")\n"
             << "  VRAM Free:  " << format_mib(dev.vram_free_bytes)
             << " | Used: " << format_mib(dev.vram_used_bytes) << "\n";

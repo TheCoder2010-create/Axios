@@ -14,6 +14,7 @@ set(CMAKE_EXPORT_COMPILE_COMMANDS ON)
 
 option(AXIOS_BUILD_TESTS "Build AXIOS unit and integration tests" ON)
 option(AXIOS_ENABLE_CUDA "Enable NVIDIA CUDA / NVML support" ON)
+option(AXIOS_CUDA_ALL_ARCHS "Build CUDA kernels for all NVIDIA GPU series (Turing/Ampere/Ada/Hopper/Blackwell)" ON)
 
 # Compiler warning flags & C++20 for AXIOS targets
 add_library(axios_compiler_flags INTERFACE)
@@ -65,8 +66,12 @@ if(AXIOS_ENABLE_CUDA)
     find_package(CUDAToolkit QUIET)
     if(CUDAToolkit_FOUND)
         set(AXIOS_CUDA_ACTIVE ON)
-        if(NOT DEFINED CMAKE_CUDA_ARCHITECTURES)
-            set(CMAKE_CUDA_ARCHITECTURES "89" CACHE STRING "Target CUDA architectures (89 = Ada RTX 40xx)")
+        if(AXIOS_CUDA_ALL_ARCHS)
+            # Turing (75: GTX 16xx/RTX 20xx), Ampere (80/86/87: A100/RTX 30xx/Orin),
+            # Ada (89: RTX 40xx), Hopper (90: H100/H200), Blackwell (100/120: B100/RTX 50xx)
+            set(CMAKE_CUDA_ARCHITECTURES "75;80;86;89;90;100;120" CACHE STRING "Target CUDA architectures" FORCE)
+        elseif(NOT DEFINED CMAKE_CUDA_ARCHITECTURES)
+            set(CMAKE_CUDA_ARCHITECTURES "89" CACHE STRING "Target CUDA architectures" FORCE)
         endif()
         set(GGML_CUDA ON CACHE BOOL "" FORCE)
         message(STATUS "AXIOS: CUDA Toolkit ${CUDAToolkit_VERSION} found — enabling GGML_CUDA (arch: ${CMAKE_CUDA_ARCHITECTURES})")
@@ -295,6 +300,19 @@ target_link_libraries(axios
         axios_storage
         axios_terminal
         axios_runtime_api
+)
+
+# Reproducible inference benchmark suite executable
+add_executable(axios_bench
+    benchmarks/inference_benchmark.cpp
+)
+
+target_link_libraries(axios_bench
+    PRIVATE
+        axios_core
+        axios_hardware
+        axios_inference
+        axios_memory
 )
 
 # Tests

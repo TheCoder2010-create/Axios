@@ -15,6 +15,7 @@ set(CMAKE_EXPORT_COMPILE_COMMANDS ON)
 option(AXIOS_BUILD_TESTS "Build AXIOS unit and integration tests" ON)
 option(AXIOS_ENABLE_CUDA "Enable NVIDIA CUDA / NVML support" ON)
 option(AXIOS_CUDA_ALL_ARCHS "Build CUDA kernels for all NVIDIA GPU series (Turing/Ampere/Ada/Hopper/Blackwell)" ON)
+option(AXIOS_BUILD_GUI "Build Qt 6 QML desktop GUI (axios-gui) when Qt 6 is available" ON)
 
 # Compiler warning flags & C++20 for AXIOS targets
 add_library(axios_compiler_flags INTERFACE)
@@ -314,6 +315,17 @@ target_link_libraries(axios_bench
         axios_inference
         axios_memory
 )
+
+# Optional Qt 6 QML Desktop GUI (axios-gui)
+if(AXIOS_BUILD_GUI)
+    find_package(Qt6 6.5 COMPONENTS Core Gui Qml Quick QuickControls2 QUIET)
+    if(Qt6_FOUND)
+        message(STATUS "AXIOS: Qt ${Qt6_VERSION} found — enabling axios-gui")
+        add_subdirectory(gui)
+    else()
+        message(STATUS "AXIOS: Qt 6 SDK not found — skipping axios-gui (set CMAKE_PREFIX_PATH to Qt6 root to enable)")
+    endif()
+endif()
 
 # Tests
 if(AXIOS_BUILD_TESTS)

@@ -23,6 +23,15 @@ cmake --build build/win-release --parallel 4
 ctest --test-dir build/win-release --output-on-failure
 ```
 
+### Building the Qt 6 Desktop GUI (`axios-gui`)
+
+Install **Qt 6.5+** (with `Qt Quick` / `Qt Quick Controls 2` for MSVC x64) and pass its path via `CMAKE_PREFIX_PATH`:
+
+```powershell
+cmake -B build/win-release -DCMAKE_PREFIX_PATH="C:\Qt\6.8.0\msvc2022_64" -DAXIOS_BUILD_GUI=ON
+cmake --build build/win-release --target axios axios-gui --parallel 4
+```
+
 ## CLI Reference
 
 ```powershell

@@ -5,6 +5,9 @@
 #include "axios/core/version.hpp"
 #include "axios/hardware/hardware_monitor.hpp"
 #include "axios/inference/inference_backend.hpp"
+#include "axios/memory/memory_manager.hpp"
+#include "axios/models/model_manager.hpp"
+#include "axios/scheduler/scheduler.hpp"
 
 #include <atomic>
 #include <filesystem>
@@ -229,6 +232,220 @@ int handle_run(const CliOptions& opts, const AxiosConfig& cfg) {
     return 0;
 }
 
+int handle_models(const CliOptions& opts, const AxiosConfig& cfg) {
+    hardware::HardwareMonitor hw;
+    memory::MemoryManager mem_mgr(cfg.memory);
+    auto backend = inference::create_llama_backend();
+    const auto registry_path = std::filesystem::path(cfg.runtime.data_dir) / "models.json";
+    models::ModelManager mgr(registry_path, cfg.inference, mem_mgr, hw, *backend);
+    if (auto s = mgr.load_registry(); !s) {
+        print_error(s.error());
+        return 1;
+    }
+
+    if (opts.subcommand.empty() || opts.subcommand == "list") {
+        (void)mgr.discover_models(cfg.runtime.models_dir);
+        const auto list = mgr.list_models();
+        if (list.empty()) {
+            std::cout << "No models registered. Use 'axios models register <path.gguf> [alias]'.\n";
+            return 0;
+        }
+        std::cout << "Registered Models (" << list.size() << "):\n";
+        for (const auto& m : list) {
+            std::cout << "  - " << m.id;
+            if (!m.alias.empty()) std::cout << " (alias: " << m.alias << ")";
+            std::cout << " | " << (m.file_size_bytes / (1024ULL * 1024ULL)) << " MiB"
+                      << " | ctx=" << m.default_context_length
+                      << " | status=" << models::model_status_to_string(m.status)
+                      << " | path=" << m.path << '\n';
+        }
+        return 0;
+    }
+
+    if (opts.subcommand == "register") {
+        if (opts.args.empty()) {
+            print_error(Error::make(ErrorCode::InvalidArgument,
+                                    "Missing model path",
+                                    "Usage: axios models register <path.gguf> [alias]"));
+            return 1;
+        }
+        const std::string alias = opts.args.size() >= 2 ? opts.args[1] : "";
+        auto res = mgr.register_model(opts.args[0], alias);
+        if (!res) {
+            print_error(res.error());
+            return 1;
+        }
+        std::cout << "Registered model '" << res.value().id << "'";
+        if (!res.value().alias.empty()) {
+            std::cout << " with alias '" << res.value().alias << "'";
+        }
+        std::cout << ".\n";
+        return 0;
+    }
+
+    if (opts.subcommand == "inspect") {
+        if (opts.args.empty()) {
+            print_error(Error::make(ErrorCode::InvalidArgument,
+                                    "Missing model id or alias",
+                                    "Usage: axios models inspect <model>"));
+            return 1;
+        }
+        auto found = mgr.find_model(opts.args[0]);
+        if (!found) {
+            print_error(found.error());
+            return 1;
+        }
+        auto est = mgr.inspect_model(opts.args[0]);
+        if (!est) {
+            print_error(est.error());
+            return 1;
+        }
+        const auto& m = found.value();
+        std::cout << "Model: " << m.id << (m.alias.empty() ? "" : " (" + m.alias + ")") << '\n'
+                  << "Path:  " << m.path << '\n'
+                  << "Size:  " << (m.file_size_bytes / (1024ULL * 1024ULL)) << " MiB\n"
+                  << memory::MemoryManager::format_estimate(est.value());
+        return 0;
+    }
+
+    if (opts.subcommand == "load" || opts.subcommand == "switch") {
+        if (opts.args.empty()) {
+            print_error(Error::make(ErrorCode::InvalidArgument,
+                                    "Missing model id or alias",
+                                    "Usage: axios models " + opts.subcommand + " <model>"));
+            return 1;
+        }
+        models::LoadModelOptions lopts;
+        lopts.context_length = opts.context_length;
+        lopts.gpu_layers = opts.gpu_layers;
+        lopts.batch_size = opts.batch_size;
+        lopts.threads = opts.threads;
+        lopts.force_cpu = opts.cpu_only;
+
+        auto s = opts.subcommand == "switch" ? mgr.switch_model(opts.args[0], lopts)
+                                             : mgr.load_model(opts.args[0], lopts);
+        if (!s) {
+            print_error(s.error());
+            return 1;
+        }
+        std::cout << "Model '" << opts.args[0] << "' loaded successfully (gpu_layers="
+                  << backend->active_gpu_layers() << ").\n";
+        (void)mgr.unload_model();
+        backend->shutdown();
+        return 0;
+    }
+
+    if (opts.subcommand == "unload") {
+        std::cout << "No persistent daemon running; stateless CLI models are unloaded on exit.\n";
+        return 0;
+    }
+
+    print_error(Error::make(ErrorCode::InvalidArgument,
+                            "Unknown models subcommand: '" + opts.subcommand + "'",
+                            "Use: list, register, inspect, load, unload, switch"));
+    return 1;
+}
+
+int handle_memory_status(const AxiosConfig& cfg) {
+    hardware::HardwareMonitor hw;
+    auto snap = hw.snapshot(cfg.runtime.data_dir);
+    if (!snap) {
+        print_error(snap.error());
+        return 1;
+    }
+    memory::MemoryManager mem_mgr(cfg.memory);
+    const auto rep = mem_mgr.build_report(snap.value());
+    std::cout << memory::MemoryManager::format_report(rep);
+    return 0;
+}
+
+int handle_scheduler(const CliOptions& opts, const AxiosConfig& cfg) {
+    hardware::HardwareMonitor hw;
+    auto snap = hw.snapshot(cfg.runtime.data_dir);
+    if (!snap) {
+        print_error(snap.error());
+        return 1;
+    }
+
+    memory::MemoryManager mem_mgr(cfg.memory);
+    scheduler::ResourceScheduler sched(cfg.inference, mem_mgr);
+
+    if (opts.subcommand.empty() || opts.subcommand == "status") {
+        const auto budget = mem_mgr.compute_budget(snap.value());
+        std::cout << "AXIOS Scheduler Status\n"
+                  << "======================\n"
+                  << "Mode:             Deterministic Rule-Based\n"
+                  << "Usable VRAM:      " << (budget.usable_vram_bytes / (1024ULL * 1024ULL)) << " MiB\n"
+                  << "Usable RAM:       " << (budget.usable_ram_bytes / (1024ULL * 1024ULL)) << " MiB\n"
+                  << "VRAM Pressure:    "
+                  << memory::pressure_level_to_string(memory::MemoryManager::detect_vram_pressure(snap.value()))
+                  << '\n'
+                  << "RAM Pressure:     "
+                  << memory::pressure_level_to_string(memory::MemoryManager::detect_ram_pressure(snap.value()))
+                  << '\n';
+        return 0;
+    }
+
+    if (opts.subcommand == "recommend" || opts.subcommand == "explain") {
+        if (opts.args.empty() && opts.subcommand == "recommend") {
+            print_error(Error::make(ErrorCode::InvalidArgument,
+                                    "Missing model id, alias, or GGUF path",
+                                    "Usage: axios scheduler recommend <model>"));
+            return 1;
+        }
+
+        const std::string target = opts.args.empty() ? "" : opts.args[0];
+        if (target.empty()) {
+            std::cout << "AXIOS Scheduler Policy\n"
+                      << "  1. Reserve " << cfg.memory.vram_reserve_mb << " MiB VRAM and "
+                      << cfg.memory.ram_reserve_mb << " MiB System RAM.\n"
+                      << "  2. Prefer full GPU placement when weights + KV cache + overhead fit.\n"
+                      << "  3. Fall back to partial CPU/GPU layer offloading when VRAM is insufficient.\n"
+                      << "  4. Evict oldest idle model before rejecting; reject unsafe overcommitment.\n";
+            return 0;
+        }
+
+        auto backend = inference::create_llama_backend();
+        const auto reg_path = std::filesystem::path(cfg.runtime.data_dir) / "models.json";
+        models::ModelManager mgr(reg_path, cfg.inference, mem_mgr, hw, *backend);
+        (void)mgr.load_registry();
+
+        scheduler::ScheduleRequest req;
+        req.model_id = target;
+        if (auto found = mgr.find_model(target); found.ok()) {
+            req.memory_request.file_size_bytes = found.value().file_size_bytes;
+            req.memory_request.context_length =
+                opts.context_length.value_or(found.value().default_context_length);
+            req.memory_request.requested_gpu_layers =
+                opts.gpu_layers.value_or(found.value().default_gpu_layers);
+            req.memory_request.prefer_gpu = !opts.cpu_only && found.value().prefer_gpu;
+        } else {
+            std::error_code ec;
+            const std::filesystem::path p(target);
+            if (!std::filesystem::exists(p, ec)) {
+                print_error(Error::make(ErrorCode::NotFound,
+                                        "Model not found in registry or filesystem: " + target));
+                return 1;
+            }
+            req.memory_request.file_size_bytes =
+                static_cast<std::uint64_t>(std::filesystem::file_size(p, ec));
+            req.memory_request.context_length =
+                opts.context_length.value_or(cfg.inference.default_context_length);
+            req.memory_request.requested_gpu_layers = opts.gpu_layers.value_or(-1);
+            req.memory_request.prefer_gpu = !opts.cpu_only && cfg.inference.prefer_gpu;
+        }
+
+        const auto decision = sched.schedule(req, snap.value());
+        std::cout << scheduler::ResourceScheduler::format_decision(decision);
+        return 0;
+    }
+
+    print_error(Error::make(ErrorCode::InvalidArgument,
+                            "Unknown scheduler subcommand: '" + opts.subcommand + "'",
+                            "Use: status, recommend <model>, explain [model]"));
+    return 1;
+}
+
 int handle_chat(const CliOptions& opts, const AxiosConfig& cfg) {
     if (opts.subcommand.empty()) {
         print_error(Error::make(ErrorCode::InvalidArgument,
@@ -288,6 +505,220 @@ int handle_chat(const CliOptions& opts, const AxiosConfig& cfg) {
     (void)backend->unload_model();
     backend->shutdown();
     return 0;
+}
+
+int handle_models(const CliOptions& opts, const AxiosConfig& cfg) {
+    hardware::HardwareMonitor hw;
+    memory::MemoryManager mem_mgr(cfg.memory);
+    auto backend = inference::create_llama_backend();
+    const auto registry_path = std::filesystem::path(cfg.runtime.data_dir) / "models.json";
+    models::ModelManager mgr(registry_path, cfg.inference, mem_mgr, hw, *backend);
+    if (auto s = mgr.load_registry(); !s) {
+        print_error(s.error());
+        return 1;
+    }
+
+    if (opts.subcommand.empty() || opts.subcommand == "list") {
+        (void)mgr.discover_models(cfg.runtime.models_dir);
+        const auto list = mgr.list_models();
+        if (list.empty()) {
+            std::cout << "No models registered. Use 'axios models register <path.gguf> [alias]'.\n";
+            return 0;
+        }
+        std::cout << "Registered Models (" << list.size() << "):\n";
+        for (const auto& m : list) {
+            std::cout << "  - " << m.id;
+            if (!m.alias.empty()) std::cout << " (alias: " << m.alias << ")";
+            std::cout << " | " << (m.file_size_bytes / (1024ULL * 1024ULL)) << " MiB"
+                      << " | ctx=" << m.default_context_length
+                      << " | status=" << models::model_status_to_string(m.status)
+                      << " | path=" << m.path << '\n';
+        }
+        return 0;
+    }
+
+    if (opts.subcommand == "register") {
+        if (opts.args.empty()) {
+            print_error(Error::make(ErrorCode::InvalidArgument,
+                                    "Missing model path",
+                                    "Usage: axios models register <path.gguf> [alias]"));
+            return 1;
+        }
+        const std::string alias = opts.args.size() >= 2 ? opts.args[1] : "";
+        auto res = mgr.register_model(opts.args[0], alias);
+        if (!res) {
+            print_error(res.error());
+            return 1;
+        }
+        std::cout << "Registered model '" << res.value().id << "'";
+        if (!res.value().alias.empty()) {
+            std::cout << " with alias '" << res.value().alias << "'";
+        }
+        std::cout << ".\n";
+        return 0;
+    }
+
+    if (opts.subcommand == "inspect") {
+        if (opts.args.empty()) {
+            print_error(Error::make(ErrorCode::InvalidArgument,
+                                    "Missing model id or alias",
+                                    "Usage: axios models inspect <model>"));
+            return 1;
+        }
+        auto found = mgr.find_model(opts.args[0]);
+        if (!found) {
+            print_error(found.error());
+            return 1;
+        }
+        auto est = mgr.inspect_model(opts.args[0]);
+        if (!est) {
+            print_error(est.error());
+            return 1;
+        }
+        const auto& m = found.value();
+        std::cout << "Model: " << m.id << (m.alias.empty() ? "" : " (" + m.alias + ")") << '\n'
+                  << "Path:  " << m.path << '\n'
+                  << "Size:  " << (m.file_size_bytes / (1024ULL * 1024ULL)) << " MiB\n"
+                  << memory::MemoryManager::format_estimate(est.value());
+        return 0;
+    }
+
+    if (opts.subcommand == "load" || opts.subcommand == "switch") {
+        if (opts.args.empty()) {
+            print_error(Error::make(ErrorCode::InvalidArgument,
+                                    "Missing model id or alias",
+                                    "Usage: axios models " + opts.subcommand + " <model>"));
+            return 1;
+        }
+        models::LoadModelOptions lopts;
+        lopts.context_length = opts.context_length;
+        lopts.gpu_layers = opts.gpu_layers;
+        lopts.batch_size = opts.batch_size;
+        lopts.threads = opts.threads;
+        lopts.force_cpu = opts.cpu_only;
+
+        auto s = opts.subcommand == "switch" ? mgr.switch_model(opts.args[0], lopts)
+                                             : mgr.load_model(opts.args[0], lopts);
+        if (!s) {
+            print_error(s.error());
+            return 1;
+        }
+        std::cout << "Model '" << opts.args[0] << "' loaded successfully (gpu_layers="
+                  << backend->active_gpu_layers() << ").\n";
+        (void)mgr.unload_model();
+        backend->shutdown();
+        return 0;
+    }
+
+    if (opts.subcommand == "unload") {
+        std::cout << "No persistent daemon running; stateless CLI models are unloaded on exit.\n";
+        return 0;
+    }
+
+    print_error(Error::make(ErrorCode::InvalidArgument,
+                            "Unknown models subcommand: '" + opts.subcommand + "'",
+                            "Use: list, register, inspect, load, unload, switch"));
+    return 1;
+}
+
+int handle_memory_status(const AxiosConfig& cfg) {
+    hardware::HardwareMonitor hw;
+    auto snap = hw.snapshot(cfg.runtime.data_dir);
+    if (!snap) {
+        print_error(snap.error());
+        return 1;
+    }
+    memory::MemoryManager mem_mgr(cfg.memory);
+    const auto rep = mem_mgr.build_report(snap.value());
+    std::cout << memory::MemoryManager::format_report(rep);
+    return 0;
+}
+
+int handle_scheduler(const CliOptions& opts, const AxiosConfig& cfg) {
+    hardware::HardwareMonitor hw;
+    auto snap = hw.snapshot(cfg.runtime.data_dir);
+    if (!snap) {
+        print_error(snap.error());
+        return 1;
+    }
+
+    memory::MemoryManager mem_mgr(cfg.memory);
+    scheduler::ResourceScheduler sched(cfg.inference, mem_mgr);
+
+    if (opts.subcommand.empty() || opts.subcommand == "status") {
+        const auto budget = mem_mgr.compute_budget(snap.value());
+        std::cout << "AXIOS Scheduler Status\n"
+                  << "======================\n"
+                  << "Mode:             Deterministic Rule-Based\n"
+                  << "Usable VRAM:      " << (budget.usable_vram_bytes / (1024ULL * 1024ULL)) << " MiB\n"
+                  << "Usable RAM:       " << (budget.usable_ram_bytes / (1024ULL * 1024ULL)) << " MiB\n"
+                  << "VRAM Pressure:    "
+                  << memory::pressure_level_to_string(memory::MemoryManager::detect_vram_pressure(snap.value()))
+                  << '\n'
+                  << "RAM Pressure:     "
+                  << memory::pressure_level_to_string(memory::MemoryManager::detect_ram_pressure(snap.value()))
+                  << '\n';
+        return 0;
+    }
+
+    if (opts.subcommand == "recommend" || opts.subcommand == "explain") {
+        if (opts.args.empty() && opts.subcommand == "recommend") {
+            print_error(Error::make(ErrorCode::InvalidArgument,
+                                    "Missing model id, alias, or GGUF path",
+                                    "Usage: axios scheduler recommend <model>"));
+            return 1;
+        }
+
+        const std::string target = opts.args.empty() ? "" : opts.args[0];
+        if (target.empty()) {
+            std::cout << "AXIOS Scheduler Policy\n"
+                      << "  1. Reserve " << cfg.memory.vram_reserve_mb << " MiB VRAM and "
+                      << cfg.memory.ram_reserve_mb << " MiB System RAM.\n"
+                      << "  2. Prefer full GPU placement when weights + KV cache + overhead fit.\n"
+                      << "  3. Fall back to partial CPU/GPU layer offloading when VRAM is insufficient.\n"
+                      << "  4. Evict oldest idle model before rejecting; reject unsafe overcommitment.\n";
+            return 0;
+        }
+
+        auto backend = inference::create_llama_backend();
+        const auto reg_path = std::filesystem::path(cfg.runtime.data_dir) / "models.json";
+        models::ModelManager mgr(reg_path, cfg.inference, mem_mgr, hw, *backend);
+        (void)mgr.load_registry();
+
+        scheduler::ScheduleRequest req;
+        req.model_id = target;
+        if (auto found = mgr.find_model(target); found.ok()) {
+            req.memory_request.file_size_bytes = found.value().file_size_bytes;
+            req.memory_request.context_length =
+                opts.context_length.value_or(found.value().default_context_length);
+            req.memory_request.requested_gpu_layers =
+                opts.gpu_layers.value_or(found.value().default_gpu_layers);
+            req.memory_request.prefer_gpu = !opts.cpu_only && found.value().prefer_gpu;
+        } else {
+            std::error_code ec;
+            const std::filesystem::path p(target);
+            if (!std::filesystem::exists(p, ec)) {
+                print_error(Error::make(ErrorCode::NotFound,
+                                        "Model not found in registry or filesystem: " + target));
+                return 1;
+            }
+            req.memory_request.file_size_bytes =
+                static_cast<std::uint64_t>(std::filesystem::file_size(p, ec));
+            req.memory_request.context_length =
+                opts.context_length.value_or(cfg.inference.default_context_length);
+            req.memory_request.requested_gpu_layers = opts.gpu_layers.value_or(-1);
+            req.memory_request.prefer_gpu = !opts.cpu_only && cfg.inference.prefer_gpu;
+        }
+
+        const auto decision = sched.schedule(req, snap.value());
+        std::cout << scheduler::ResourceScheduler::format_decision(decision);
+        return 0;
+    }
+
+    print_error(Error::make(ErrorCode::InvalidArgument,
+                            "Unknown scheduler subcommand: '" + opts.subcommand + "'",
+                            "Use: status, recommend <model>, explain [model]"));
+    return 1;
 }
 
 }  // namespace
@@ -443,13 +874,15 @@ std::string CliParser::help_text() {
         << "      --verbose          Mirror logs to stderr\n"
         << "  -v, --version          Print version information\n"
         << "  -h, --help             Show this help message\n\n"
-        << "Commands (Phase 1-3):\n"
+        << "Commands (Phase 1-5):\n"
         << "  init                     Initialize AXIOS config and workspace directories\n"
         << "  config [show|validate]   Show or validate active configuration\n"
         << "  version                  Show version and build information\n"
         << "  doctor                   Run runtime and configuration diagnostics\n"
         << "  hardware [gpu|memory]    Report real CPU, RAM, disk, and GPU hardware info\n"
         << "  status                   Show runtime and hardware status summary\n"
+        << "  models <subcommand>      Manage GGUF models (list|register|inspect|load|switch)\n"
+        << "  memory status            Show VRAM/RAM budgets, pressure, and allocations\n"
         << "  run <model.gguf>         Load a GGUF model and run single-prompt inference\n"
         << "  chat <model.gguf>        Start an interactive terminal chat session\n"
         << "  help                     Show this help message\n\n"
@@ -524,9 +957,17 @@ int CliApp::run(int argc, const char* const* argv) {
     if (opts.command == "chat") {
         return handle_chat(opts, runtime.config());
     }
+    if (opts.command == "models") {
+        return handle_models(opts, runtime.config());
+    }
+    if (opts.command == "memory" && (opts.subcommand.empty() || opts.subcommand == "status")) {
+        return handle_memory_status(runtime.config());
+    }
+    if (opts.command == "scheduler") {
+        return handle_scheduler(opts, runtime.config());
+    }
 
-    if (opts.command == "models" ||
-        opts.command == "sessions" ||
+    if (opts.command == "sessions" ||
         opts.command == "memory" || opts.command == "scheduler" || opts.command == "monitor" ||
         opts.command == "benchmark" || opts.command == "logs") {
         print_error(Error::make(ErrorCode::NotImplemented,

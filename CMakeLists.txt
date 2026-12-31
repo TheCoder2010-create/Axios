@@ -186,6 +186,23 @@ target_link_libraries(axios_models
         axios_memory
 )
 
+# Resource-aware scheduler library
+add_library(axios_scheduler STATIC
+    src/scheduler/scheduler.cpp
+)
+
+target_include_directories(axios_scheduler
+    PUBLIC
+        $<BUILD_INTERFACE:${CMAKE_CURRENT_SOURCE_DIR}/include>
+)
+
+target_link_libraries(axios_scheduler
+    PUBLIC
+        axios_core
+        axios_hardware
+        axios_memory
+)
+
 # Main executable
 add_executable(axios
     src/main.cpp
@@ -197,6 +214,7 @@ target_link_libraries(axios
         axios_inference
         axios_memory
         axios_models
+        axios_scheduler
 )
 
 # Tests
@@ -221,6 +239,7 @@ if(AXIOS_BUILD_TESTS)
         tests/unit/test_inference.cpp
         tests/unit/test_memory.cpp
         tests/unit/test_models.cpp
+        tests/unit/test_scheduler.cpp
     )
 
     target_link_libraries(axios_unit_tests
@@ -229,6 +248,7 @@ if(AXIOS_BUILD_TESTS)
             axios_inference
             axios_memory
             axios_models
+            axios_scheduler
             GTest::gtest_main
     )
 

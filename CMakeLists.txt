@@ -13,7 +13,7 @@ set(CMAKE_CXX_EXTENSIONS OFF)
 set(CMAKE_EXPORT_COMPILE_COMMANDS ON)
 
 option(AXIOS_BUILD_TESTS "Build AXIOS unit and integration tests" ON)
-option(AXIOS_ENABLE_CUDA "Enable NVIDIA CUDA / NVML support" OFF)
+option(AXIOS_ENABLE_CUDA "Enable NVIDIA CUDA / NVML support" ON)
 
 #Compiler warning flags
 add_library(axios_compiler_flags INTERFACE)
@@ -42,6 +42,41 @@ FetchContent_Declare(
 )
 
 FetchContent_MakeAvailable(nlohmann_json spdlog)
+
+# Optional CUDA detection for llama.cpp GPU acceleration
+set(AXIOS_CUDA_ACTIVE OFF)
+if(AXIOS_ENABLE_CUDA)
+    find_package(CUDAToolkit QUIET)
+    if(CUDAToolkit_FOUND)
+        set(AXIOS_CUDA_ACTIVE ON)
+        if(NOT DEFINED CMAKE_CUDA_ARCHITECTURES)
+            set(CMAKE_CUDA_ARCHITECTURES "89" CACHE STRING "Target CUDA architectures (89 = Ada RTX 40xx)")
+        endif()
+        set(GGML_CUDA ON CACHE BOOL "" FORCE)
+        message(STATUS "AXIOS: CUDA Toolkit ${CUDAToolkit_VERSION} found — enabling GGML_CUDA (arch: ${CMAKE_CUDA_ARCHITECTURES})")
+    else()
+        set(GGML_CUDA OFF CACHE BOOL "" FORCE)
+        message(STATUS "AXIOS: CUDA Toolkit not found — building CPU-only inference")
+    endif()
+else()
+    set(GGML_CUDA OFF CACHE BOOL "" FORCE)
+endif()
+
+set(LLAMA_BUILD_COMMON OFF CACHE BOOL "" FORCE)
+set(LLAMA_BUILD_TESTS OFF CACHE BOOL "" FORCE)
+set(LLAMA_BUILD_EXAMPLES OFF CACHE BOOL "" FORCE)
+set(LLAMA_BUILD_TOOLS OFF CACHE BOOL "" FORCE)
+set(LLAMA_BUILD_SERVER OFF CACHE BOOL "" FORCE)
+set(LLAMA_CURL OFF CACHE BOOL "" FORCE)
+set(BUILD_SHARED_LIBS OFF CACHE BOOL "" FORCE)
+
+FetchContent_Declare(
+    llama_cpp
+    GIT_REPOSITORY https://github.com/ggml-org/llama.cpp.git
+    GIT_TAG        v1.2.0
+    GIT_SHALLOW    TRUE
+)
+FetchContent_MakeAvailable(llama_cpp)
 
 # Hardware monitoring library
 add_library(axios_hardware STATIC
@@ -93,6 +128,29 @@ configure_file(
     @ONLY
 )
 
+# Inference library
+add_library(axios_inference STATIC
+    src/inference/inference_types.cpp
+    backends/llama_cpp/llama_backend.cpp
+)
+
+target_include_directories(axios_inference
+    PUBLIC
+        $<BUILD_INTERFACE:${CMAKE_CURRENT_SOURCE_DIR}/include>
+        $<BUILD_INTERFACE:${CMAKE_CURRENT_SOURCE_DIR}/backends>
+)
+
+target_link_libraries(axios_inference
+    PUBLIC
+        axios_core
+    PRIVATE
+        llama
+)
+
+if(AXIOS_CUDA_ACTIVE)
+    target_compile_definitions(axios_core PUBLIC AXIOS_CUDA_ENABLED=1)
+endif()
+
 # Main executable
 add_executable(axios
     src/main.cpp
@@ -101,6 +159,7 @@ add_executable(axios
 target_link_libraries(axios
     PRIVATE
         axios_core
+        axios_inference
 )
 
 # Tests
@@ -127,6 +186,7 @@ if(AXIOS_BUILD_TESTS)
     target_link_libraries(axios_unit_tests
         PRIVATE
             axios_core
+            axios_inference
             GTest::gtest_main
     )
 

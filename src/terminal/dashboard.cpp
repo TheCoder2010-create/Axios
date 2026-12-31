@@ -1,4 +1,5 @@
 #include "axios/terminal/dashboard.hpp"
+#include "axios/terminal/theme.hpp"
 
 #include <ftxui/component/component.hpp>
 #include <ftxui/component/screen_interactive.hpp>
@@ -21,18 +22,17 @@ std::string fmt_mib(std::uint64_t bytes) {
     return oss.str();
 }
 
-ftxui::Color pressure_color(memory::MemoryPressureLevel lvl) {
+ftxui::Color pressure_color(memory::MemoryPressureLevel lvl, const TuiTheme& theme) {
     switch (lvl) {
         case memory::MemoryPressureLevel::Normal:
-            return ftxui::Color::Green;
+            return theme.ok;
         case memory::MemoryPressureLevel::Elevated:
-            return ftxui::Color::Yellow;
+            return theme.warn;
         case memory::MemoryPressureLevel::High:
-            return ftxui::Color::RedLight;
         case memory::MemoryPressureLevel::Critical:
-            return ftxui::Color::Red;
+            return theme.error;
     }
-    return ftxui::Color::White;
+    return theme.title;
 }
 
 }  // namespace
@@ -107,6 +107,13 @@ int Dashboard::run() {
     std::string max_vram_input = std::to_string(current.config.memory.max_vram_mb);
     std::string ctx_len_input = std::to_string(current.config.inference.default_context_length);
     std::string settings_status;
+
+    // Theme state (default: Cyberpunk multi-color)
+    int theme_index = 0;
+    std::vector<std::string> theme_names;
+    for (const auto& t : builtin_themes()) {
+        theme_names.push_back(t.name);
+    }
 
     // Background hardware & telemetry poller (non-blocking)
     std::thread poller([&]() {
@@ -263,7 +270,8 @@ int Dashboard::run() {
             settings_status = "Invalid numeric value.";
         }
     });
-    auto settings_container = Container::Vertical({chk_gpu, in_vram, in_ctx, btn_save_settings});
+    auto theme_selector = Toggle(&theme_names, &theme_index);
+    auto settings_container = Container::Vertical({theme_selector, chk_gpu, in_vram, in_ctx, btn_save_settings});
 
     auto tab_menu = Toggle(&tab_names, &active_tab);
     auto tab_content = Container::Tab({
@@ -285,15 +293,18 @@ int Dashboard::run() {
             st = current;
         }
 
+        const auto& theme = get_theme(static_cast<std::size_t>(theme_index));
+
         auto header = vbox({
             hbox({
-                text(" AXIOS TUI ") | bold | bgcolor(Color::Blue) | color(Color::White),
-                text(" " + st.version_banner + " ") | flex,
-                text(" Status: " + inference::execution_status_to_string(st.inference_status) + " ") | bold,
-                text(" [1-7] Tabs  [r] Refresh  [q] Quit ") | dim,
+                text(" AXIOS TUI ") | bold | bgcolor(theme.banner_bg) | color(theme.banner_fg),
+                text(" " + st.version_banner + " ") | flex | color(theme.title),
+                text(" [" + theme.name + "] ") | bold | color(theme.accent),
+                text(" Status: " + inference::execution_status_to_string(st.inference_status) + " ") | bold | color(theme.ok),
+                text(" [1-7] Tabs [t] Theme [r] Refresh [q] Quit ") | dim,
             }),
             tab_menu->Render(),
-        }) | border;
+        }) | borderStyled(ROUNDED, theme.border);
 
         Element body = text("");
         if (active_tab == 0) {
@@ -306,22 +317,22 @@ int Dashboard::run() {
                     const float cpu_frac = static_cast<float>(*st.hardware.cpu.utilization_percent / 100.0);
                     std::ostringstream cp;
                     cp << std::fixed << std::setprecision(1) << *st.hardware.cpu.utilization_percent << "%";
-                    hw_lines.push_back(hbox({text("CPU: "), gauge(cpu_frac) | flex | color(Color::Cyan), text(" " + cp.str())}));
+                    hw_lines.push_back(hbox({text("CPU: "), gauge(cpu_frac) | flex | color(theme.cpu_gauge), text(" " + cp.str()) | color(theme.accent)}));
                 }
                 if (st.hardware.gpu.available && !st.hardware.gpu.devices.empty()) {
                     const auto& g = st.hardware.gpu.devices[0];
-                    hw_lines.push_back(separator());
-                    hw_lines.push_back(text("GPU: " + g.name + " (Driver " + st.hardware.gpu.driver_version + ")"));
+                    hw_lines.push_back(separator() | color(theme.border));
+                    hw_lines.push_back(text("GPU: " + g.name + " (Driver " + st.hardware.gpu.driver_version + ")") | color(theme.title));
                     const float vf = g.vram_total_bytes > 0
                                          ? static_cast<float>(g.vram_used_bytes) / static_cast<float>(g.vram_total_bytes)
                                          : 0.0f;
-                    hw_lines.push_back(hbox({text("VRAM:"), gauge(vf) | flex | color(Color::Green),
-                                             text(" " + fmt_mib(g.vram_used_bytes) + "/" + fmt_mib(g.vram_total_bytes))}));
+                    hw_lines.push_back(hbox({text("VRAM:"), gauge(vf) | flex | color(theme.vram_gauge),
+                                             text(" " + fmt_mib(g.vram_used_bytes) + "/" + fmt_mib(g.vram_total_bytes)) | color(theme.accent)}));
                     std::ostringstream gs;
                     if (g.gpu_utilization_percent.has_value()) gs << "Util: " << *g.gpu_utilization_percent << "%";
                     if (g.temperature_celsius.has_value()) gs << " | Temp: " << *g.temperature_celsius << "C";
                     if (g.power_usage_watts.has_value()) gs << " | Power: " << std::fixed << std::setprecision(1) << *g.power_usage_watts << "W";
-                    hw_lines.push_back(text(gs.str()));
+                    hw_lines.push_back(text(gs.str()) | color(theme.ok));
                 } else {
                     hw_lines.push_back(text("GPU: Unavailable (" + st.hardware.gpu.unavailable_reason + ")") | dim);
                 }
@@ -329,22 +340,22 @@ int Dashboard::run() {
             const float rf = st.hardware.memory.total_bytes > 0
                                  ? static_cast<float>(st.hardware.memory.used_bytes) / static_cast<float>(st.hardware.memory.total_bytes)
                                  : 0.0f;
-            auto mem_box = window(text(" Memory & Pressure ") | bold, vbox({
-                hbox({text("RAM: "), gauge(rf) | flex | color(Color::Yellow),
-                      text(" " + fmt_mib(st.hardware.memory.used_bytes) + "/" + fmt_mib(st.hardware.memory.total_bytes))}),
+            auto mem_box = window(text(" Memory & Pressure ") | bold | color(theme.title), vbox({
+                hbox({text("RAM: "), gauge(rf) | flex | color(theme.ram_gauge),
+                      text(" " + fmt_mib(st.hardware.memory.used_bytes) + "/" + fmt_mib(st.hardware.memory.total_bytes)) | color(theme.accent)}),
                 text("Usable VRAM: " + fmt_mib(st.memory_report.budget.usable_vram_bytes) +
                      " | Usable RAM: " + fmt_mib(st.memory_report.budget.usable_ram_bytes)),
                 hbox({
                     text("VRAM Pressure: "),
-                    text(memory::pressure_level_to_string(st.memory_report.vram_pressure)) | bold | color(pressure_color(st.memory_report.vram_pressure)),
+                    text(memory::pressure_level_to_string(st.memory_report.vram_pressure)) | bold | color(pressure_color(st.memory_report.vram_pressure, theme)),
                     text("  RAM Pressure: "),
-                    text(memory::pressure_level_to_string(st.memory_report.ram_pressure)) | bold | color(pressure_color(st.memory_report.ram_pressure)),
+                    text(memory::pressure_level_to_string(st.memory_report.ram_pressure)) | bold | color(pressure_color(st.memory_report.ram_pressure, theme)),
                 }),
-                text("Active Model: " + st.active_model_id.value_or("(none)")),
+                text("Active Model: " + st.active_model_id.value_or("(none)")) | color(theme.accent),
                 text("Registered Models: " + std::to_string(st.models.size()) +
                      " | Stored Memories: " + std::to_string(st.memories.size())),
-            })) | flex;
-            body = hbox({window(text(" Hardware ") | bold, vbox(std::move(hw_lines))) | flex, mem_box}) | flex;
+            })) | color(theme.border) | flex;
+            body = hbox({window(text(" Hardware ") | bold | color(theme.title), vbox(std::move(hw_lines))) | color(theme.border) | flex, mem_box}) | flex;
         } else if (active_tab == 1) {
             Elements list_els;
             if (st.models.empty()) {
@@ -356,16 +367,18 @@ int Dashboard::run() {
                                     (m.alias.empty() ? "" : " (" + m.alias + ")") +
                                     " | " + fmt_mib(m.file_size_bytes) +
                                     " | " + models::model_status_to_string(m.status));
-                    if (i == selected_model_idx) row = row | bold | inverted;
+                    if (i == selected_model_idx) {
+                        row = row | bold | bgcolor(theme.highlight_bg) | color(theme.highlight_fg);
+                    }
                     list_els.push_back(row);
                 }
             }
-            body = window(text(" Model Management (Up/Down to select) ") | bold, vbox({
+            body = window(text(" Model Management (Up/Down to select) ") | bold | color(theme.title), vbox({
                 hbox({in_model_path->Render() | flex, text(" "), in_model_alias->Render() | size(WIDTH, EQUAL, 20), btn_register_model->Render()}),
-                hbox({btn_load_model->Render(), btn_unload_model->Render(), text("  " + model_action_status) | bold}),
-                separator(),
+                hbox({btn_load_model->Render(), btn_unload_model->Render(), text("  " + model_action_status) | bold | color(theme.accent)}),
+                separator() | color(theme.border),
                 vbox(std::move(list_els)) | flex,
-            })) | flex;
+            })) | color(theme.border) | flex;
         } else if (active_tab == 2) {
             Elements msg_els;
             {
@@ -414,12 +427,14 @@ int Dashboard::run() {
             }
             body = window(text(" Runtime Logs & Diagnostics ") | bold, vbox(std::move(log_els))) | flex;
         } else if (active_tab == 6) {
-            body = window(text(" Runtime Settings ") | bold, vbox({
+            body = window(text(" Runtime Settings & Theme ") | bold | color(theme.title), vbox({
+                hbox({text("Color Theme:           "), theme_selector->Render()}),
+                separator() | color(theme.border),
                 chk_gpu->Render(),
                 hbox({text("Max VRAM (MiB):        "), in_vram->Render() | size(WIDTH, EQUAL, 16)}),
                 hbox({text("Default Context Len:   "), in_ctx->Render() | size(WIDTH, EQUAL, 16)}),
-                hbox({btn_save_settings->Render(), text("  " + settings_status) | bold}),
-            })) | flex;
+                hbox({btn_save_settings->Render(), text("  " + settings_status) | bold | color(theme.accent)}),
+            })) | color(theme.border) | flex;
         }
 
         return vbox({header, body});
@@ -432,7 +447,11 @@ int Dashboard::run() {
             screen.ExitLoopClosure()();
             return true;
         }
-        if (event == Event::Character('r')) {
+        if (event == Event::Character('t') && active_tab != 2 && active_tab != 3 && active_tab != 4) {
+            theme_index = (theme_index + 1) % static_cast<int>(builtin_themes().size());
+            return true;
+        }
+        if (event == Event::Character('r') && active_tab != 2 && active_tab != 3 && active_tab != 4) {
             trigger_refresh();
             return true;
         }

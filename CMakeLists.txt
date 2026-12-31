@@ -4,7 +4,7 @@ project(
     axios
     VERSION 0.1.0
     DESCRIPTION "AXIOS — Intelligent Local AI Runtime & Infrastructure"
-    LANGUAGES CXX
+    LANGUAGES C CXX
 )
 
 set(CMAKE_CXX_STANDARD 17)
@@ -44,14 +44,11 @@ FetchContent_Declare(
 
 FetchContent_Declare(
     sqlite3_amalgamation
-    URL https://www.sqlite.org/2024/sqlite-amalgamation-3470200.zip
+    GIT_REPOSITORY https://github.com/azadkuh/sqlite-amalgamation.git
+    GIT_TAG        15d0ff10ebc7e7225eced1de84bb52137000899b
+    GIT_SHALLOW    TRUE
 )
 FetchContent_MakeAvailable(nlohmann_json spdlog sqlite3_amalgamation)
-
-add_library(sqlite3 STATIC
-    ${sqlite3_amalgamation_SOURCE_DIR}/sqlite3.c
-)
-target_include_directories(sqlite3 PUBLIC ${sqlite3_amalgamation_SOURCE_DIR})
 
 # Optional CUDA detection for llama.cpp GPU acceleration
 set(AXIOS_CUDA_ACTIVE OFF)
@@ -222,6 +219,8 @@ add_library(axios_storage STATIC
 target_include_directories(axios_storage
     PUBLIC
         $<BUILD_INTERFACE:${CMAKE_CURRENT_SOURCE_DIR}/include>
+    PRIVATE
+        ${sqlite3_amalgamation_SOURCE_DIR}
 )
 
 target_link_libraries(axios_storage
@@ -229,7 +228,7 @@ target_link_libraries(axios_storage
         axios_core
         nlohmann_json::nlohmann_json
     PRIVATE
-        sqlite3
+        SQLite3
 )
 
 # Main executable

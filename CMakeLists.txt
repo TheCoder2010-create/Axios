@@ -240,7 +240,7 @@ target_link_libraries(axios_storage
         SQLite3
 )
 
-# Terminal UI dashboard library
+# Terminal UI dashboard library (depends only on axios_core + Runtime API)
 add_library(axios_terminal STATIC
     src/terminal/dashboard.cpp
 )
@@ -253,15 +253,31 @@ target_include_directories(axios_terminal
 target_link_libraries(axios_terminal
     PUBLIC
         axios_core
-        axios_hardware
-        axios_memory
-        axios_models
-        axios_scheduler
-        axios_storage
     PRIVATE
         ftxui::screen
         ftxui::dom
         ftxui::component
+)
+
+# Runtime API facade library (bridges core + subsystems for CLI, TUI, and future Desktop UI)
+add_library(axios_runtime_api STATIC
+    src/core/runtime_api.cpp
+)
+
+target_include_directories(axios_runtime_api
+    PUBLIC
+        $<BUILD_INTERFACE:${CMAKE_CURRENT_SOURCE_DIR}/include>
+)
+
+target_link_libraries(axios_runtime_api
+    PUBLIC
+        axios_core
+        axios_hardware
+        axios_inference
+        axios_memory
+        axios_models
+        axios_scheduler
+        axios_storage
 )
 
 # Main executable
@@ -278,6 +294,7 @@ target_link_libraries(axios
         axios_scheduler
         axios_storage
         axios_terminal
+        axios_runtime_api
 )
 
 # Tests
@@ -316,6 +333,7 @@ if(AXIOS_BUILD_TESTS)
             axios_scheduler
             axios_storage
             axios_terminal
+            axios_runtime_api
             GTest::gtest_main
     )
 

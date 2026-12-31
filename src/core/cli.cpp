@@ -2,6 +2,7 @@
 #include "axios/core/config.hpp"
 #include "axios/core/logging.hpp"
 #include "axios/core/runtime.hpp"
+#include "axios/core/runtime_api.hpp"
 #include "axios/core/version.hpp"
 #include "axios/hardware/hardware_monitor.hpp"
 #include "axios/inference/inference_backend.hpp"
@@ -18,6 +19,13 @@
 #include <iostream>
 #include <sstream>
 
+#ifdef _WIN32
+#include <io.h>
+#include <stdio.h>
+#else
+#include <unistd.h>
+#endif
+
 #include <filesystem>
 #include <iostream>
 #include <sstream>
@@ -25,6 +33,14 @@
 namespace axios::core {
 
 namespace {
+
+bool is_interactive_terminal() {
+#ifdef _WIN32
+    return _isatty(_fileno(stdin)) != 0 && _isatty(_fileno(stdout)) != 0;
+#else
+    return isatty(fileno(stdin)) != 0 && isatty(fileno(stdout)) != 0;
+#endif
+}
 
 bool is_flag(const std::string& arg) {
     return arg.size() >= 2 && arg[0] == '-';
@@ -782,6 +798,9 @@ std::string CliParser::help_text() {
         << "  memory status            Show VRAM/RAM budgets, pressure, and allocations\n"
         << "  run <model.gguf>         Load a GGUF model and run single-prompt inference\n"
         << "  chat <model.gguf>        Start an interactive terminal chat session\n"
+        << "  monitor, tui             Launch the interactive 7-screen FTXUI Terminal UI\n"
+        << "  benchmark [model.gguf]   Benchmark system or GGUF model inference\n"
+        << "  logs                     Show recent runtime logs\n"
         << "  help                     Show this help message\n\n"
         << "Inference Options (run / chat):\n"
         << "  -p, --prompt <text>      Prompt text for 'run'\n"
@@ -810,7 +829,12 @@ int CliApp::run(int argc, const char* const* argv) {
         return 0;
     }
 
-    if (opts.help_requested || opts.command.empty() || opts.command == "help") {
+    if (opts.help_requested || opts.command == "help") {
+        std::cout << CliParser::help_text();
+        return 0;
+    }
+
+    if (opts.command.empty() && !is_interactive_terminal()) {
         std::cout << CliParser::help_text();
         return 0;
     }
@@ -863,8 +887,9 @@ int CliApp::run(int argc, const char* const* argv) {
     if (opts.command == "scheduler") {
         return handle_scheduler(opts, runtime.config());
     }
-    if (opts.command == "monitor") {
-        terminal::Dashboard dash(runtime.config());
+    if (opts.command.empty() || opts.command == "tui" || opts.command == "monitor") {
+        auto svc = create_runtime_service(runtime.config());
+        terminal::Dashboard dash(*svc);
         return dash.run();
     }
     if (opts.command == "logs") {

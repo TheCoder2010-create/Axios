@@ -8,6 +8,7 @@
 #include "axios/memory/memory_manager.hpp"
 #include "axios/models/model_manager.hpp"
 #include "axios/scheduler/scheduler.hpp"
+#include "axios/storage/memory_store.hpp"
 
 #include <atomic>
 #include <filesystem>
@@ -357,6 +358,113 @@ int handle_memory_status(const AxiosConfig& cfg) {
     const auto rep = mem_mgr.build_report(snap.value());
     std::cout << memory::MemoryManager::format_report(rep);
     return 0;
+}
+
+int handle_memory(const CliOptions& opts, const AxiosConfig& cfg) {
+    if (opts.subcommand.empty() || opts.subcommand == "status") {
+        return handle_memory_status(cfg);
+    }
+
+    storage::MemoryStore store(cfg.storage.database_path);
+    if (auto s = store.initialize(); !s) {
+        print_error(s.error());
+        return 1;
+    }
+
+    if (opts.subcommand == "add") {
+        if (opts.args.empty()) {
+            print_error(Error::make(ErrorCode::InvalidArgument,
+                                    "Missing memory text",
+                                    "Usage: axios memory add \"<text>\" [tags]"));
+            return 1;
+        }
+        const std::string tags = opts.args.size() >= 2 ? opts.args[1] : "";
+        auto res = store.add_memory(opts.args[0], tags);
+        if (!res) {
+            print_error(res.error());
+            return 1;
+        }
+        std::cout << "Saved memory #" << res.value() << ".\n";
+        return 0;
+    }
+
+    if (opts.subcommand == "list") {
+        auto res = store.list_memories();
+        if (!res) {
+            print_error(res.error());
+            return 1;
+        }
+        if (res.value().empty()) {
+            std::cout << "No memories stored.\n";
+            return 0;
+        }
+        for (const auto& m : res.value()) {
+            std::cout << "[" << m.id << "] (" << m.project << ") " << m.content;
+            if (!m.tags.empty()) std::cout << " [tags: " << m.tags << "]";
+            std::cout << " (" << m.created_at << ")\n";
+        }
+        return 0;
+    }
+
+    if (opts.subcommand == "search") {
+        if (opts.args.empty()) {
+            print_error(Error::make(ErrorCode::InvalidArgument,
+                                    "Missing search query",
+                                    "Usage: axios memory search \"<query>\""));
+            return 1;
+        }
+        auto res = store.search_memories(opts.args[0]);
+        if (!res) {
+            print_error(res.error());
+            return 1;
+        }
+        if (res.value().empty()) {
+            std::cout << "No matching memories found.\n";
+            return 0;
+        }
+        for (const auto& m : res.value()) {
+            std::cout << "[" << m.id << "] (score=" << m.relevance_score << ") " << m.content;
+            if (!m.tags.empty()) std::cout << " [tags: " << m.tags << "]";
+            std::cout << '\n';
+        }
+        return 0;
+    }
+
+    if (opts.subcommand == "export") {
+        const std::string out = opts.args.empty() ? "data/memories_export.json" : opts.args[0];
+        if (auto s = store.export_json(out); !s) {
+            print_error(s.error());
+            return 1;
+        }
+        std::cout << "Exported memories to " << out << ".\n";
+        return 0;
+    }
+
+    if (opts.subcommand == "delete") {
+        if (opts.args.empty()) {
+            print_error(Error::make(ErrorCode::InvalidArgument,
+                                    "Missing memory ID",
+                                    "Usage: axios memory delete <id>"));
+            return 1;
+        }
+        try {
+            const auto id = std::stoll(opts.args[0]);
+            if (auto s = store.delete_memory(id); !s) {
+                print_error(s.error());
+                return 1;
+            }
+            std::cout << "Deleted memory #" << id << ".\n";
+            return 0;
+        } catch (...) {
+            print_error(Error::make(ErrorCode::InvalidArgument, "Invalid memory ID: " + opts.args[0]));
+            return 1;
+        }
+    }
+
+    print_error(Error::make(ErrorCode::InvalidArgument,
+                            "Unknown memory subcommand: '" + opts.subcommand + "'",
+                            "Use: status, add, search, list, export, delete"));
+    return 1;
 }
 
 int handle_scheduler(const CliOptions& opts, const AxiosConfig& cfg) {
@@ -746,8 +854,8 @@ int CliApp::run(int argc, const char* const* argv) {
     if (opts.command == "models") {
         return handle_models(opts, runtime.config());
     }
-    if (opts.command == "memory" && (opts.subcommand.empty() || opts.subcommand == "status")) {
-        return handle_memory_status(runtime.config());
+    if (opts.command == "memory") {
+        return handle_memory(opts, runtime.config());
     }
     if (opts.command == "scheduler") {
         return handle_scheduler(opts, runtime.config());

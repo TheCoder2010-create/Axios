@@ -42,7 +42,16 @@ FetchContent_Declare(
     GIT_SHALLOW    TRUE
 )
 
-FetchContent_MakeAvailable(nlohmann_json spdlog)
+FetchContent_Declare(
+    sqlite3_amalgamation
+    URL https://www.sqlite.org/2024/sqlite-amalgamation-3470200.zip
+)
+FetchContent_MakeAvailable(nlohmann_json spdlog sqlite3_amalgamation)
+
+add_library(sqlite3 STATIC
+    ${sqlite3_amalgamation_SOURCE_DIR}/sqlite3.c
+)
+target_include_directories(sqlite3 PUBLIC ${sqlite3_amalgamation_SOURCE_DIR})
 
 # Optional CUDA detection for llama.cpp GPU acceleration
 set(AXIOS_CUDA_ACTIVE OFF)
@@ -204,6 +213,25 @@ target_link_libraries(axios_scheduler
         axios_memory
 )
 
+# Persistent AI memory / SQLite storage library
+add_library(axios_storage STATIC
+    src/storage/embedding.cpp
+    src/storage/memory_store.cpp
+)
+
+target_include_directories(axios_storage
+    PUBLIC
+        $<BUILD_INTERFACE:${CMAKE_CURRENT_SOURCE_DIR}/include>
+)
+
+target_link_libraries(axios_storage
+    PUBLIC
+        axios_core
+        nlohmann_json::nlohmann_json
+    PRIVATE
+        sqlite3
+)
+
 # Main executable
 add_executable(axios
     src/main.cpp
@@ -216,6 +244,7 @@ target_link_libraries(axios
         axios_memory
         axios_models
         axios_scheduler
+        axios_storage
 )
 
 # Tests
@@ -241,6 +270,7 @@ if(AXIOS_BUILD_TESTS)
         tests/unit/test_memory.cpp
         tests/unit/test_models.cpp
         tests/unit/test_scheduler.cpp
+        tests/unit/test_storage.cpp
     )
 
     target_link_libraries(axios_unit_tests
@@ -250,6 +280,7 @@ if(AXIOS_BUILD_TESTS)
             axios_memory
             axios_models
             axios_scheduler
+            axios_storage
             GTest::gtest_main
     )
 

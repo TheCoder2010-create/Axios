@@ -116,7 +116,6 @@ core::Status LlamaBackend::load_model(const ModelLoadParams& params) {
     status_.store(ExecutionStatus::Loading);
 
     llama_model_params mparams = llama_model_default_params();
-    mparams.use_mmap = params.use_mmap;
 
     std::int32_t target_gpu_layers = 0;
     if (supports_gpu() && params.prefer_gpu) {

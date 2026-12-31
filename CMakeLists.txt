@@ -152,6 +152,40 @@ if(AXIOS_CUDA_ACTIVE)
     target_compile_definitions(axios_core PUBLIC AXIOS_CUDA_ENABLED=1)
 endif()
 
+# Memory management library
+add_library(axios_memory STATIC
+    src/memory/memory_manager.cpp
+)
+
+target_include_directories(axios_memory
+    PUBLIC
+        $<BUILD_INTERFACE:${CMAKE_CURRENT_SOURCE_DIR}/include>
+)
+
+target_link_libraries(axios_memory
+    PUBLIC
+        axios_core
+        axios_hardware
+)
+
+# Model management library
+add_library(axios_models STATIC
+    src/models/model_manager.cpp
+)
+
+target_include_directories(axios_models
+    PUBLIC
+        $<BUILD_INTERFACE:${CMAKE_CURRENT_SOURCE_DIR}/include>
+)
+
+target_link_libraries(axios_models
+    PUBLIC
+        axios_core
+        axios_hardware
+        axios_inference
+        axios_memory
+)
+
 # Main executable
 add_executable(axios
     src/main.cpp
@@ -161,6 +195,8 @@ target_link_libraries(axios
     PRIVATE
         axios_core
         axios_inference
+        axios_memory
+        axios_models
 )
 
 # Tests
@@ -183,12 +219,16 @@ if(AXIOS_BUILD_TESTS)
         tests/unit/test_cli.cpp
         tests/unit/test_hardware.cpp
         tests/unit/test_inference.cpp
+        tests/unit/test_memory.cpp
+        tests/unit/test_models.cpp
     )
 
     target_link_libraries(axios_unit_tests
         PRIVATE
             axios_core
             axios_inference
+            axios_memory
+            axios_models
             GTest::gtest_main
     )
 

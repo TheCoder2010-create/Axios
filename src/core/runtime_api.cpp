@@ -26,6 +26,9 @@ public:
           store_(config_.storage.database_path) {
         (void)model_mgr_.load_registry();
         (void)store_.initialize();
+        if (backend_) {
+            (void)backend_->initialize();
+        }
     }
 
     ~AxiosRuntimeService() override {
